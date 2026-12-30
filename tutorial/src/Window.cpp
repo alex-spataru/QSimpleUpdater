@@ -1,76 +1,65 @@
 /*
- * Copyright (c) 2014-2025 Alex Spataru <https://github.com/alex-spataru>
+ * Copyright (c) 2014-2026 Alex Spataru <alex_spataru@outlook.com>
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-License-Identifier: MIT
  */
 
 #include "Window.h"
 
 #include <QSimpleUpdater.h>
 
-#include <QDebug>
+#include <QApplication>
 
 #include "ui_Window.h"
 
-// Update definitions URL pointing to the tutorial's JSON file
-static const QString DEFS_URL = "https://raw.githubusercontent.com/"
-                                "alex-spataru/QSimpleUpdater/master/tutorial/"
-                                "definitions/updates.json";
+static const QString kDefinitionsUrl = QStringLiteral(
+  "https://raw.githubusercontent.com/alex-spataru/QSimpleUpdater/master/tutorial/definitions/"
+  "updates.json");
+
+//--------------------------------------------------------------------------------------------------
+// Constructor & destructor
+//--------------------------------------------------------------------------------------------------
 
 /**
- * @brief Constructs the tutorial window and connects signals.
+ * @brief Builds the window and listens to the two signals the tutorial shows: the end of a
+ *        check, and the raw definitions when the application reads them itself.
  */
 Window::Window(QWidget* parent)
   : QMainWindow(parent), m_ui(new Ui::Window), m_updater(QSimpleUpdater::getInstance())
 {
   m_ui->setupUi(this);
-  setWindowTitle(qApp->applicationName());
+  setWindowTitle(QCoreApplication::applicationName());
 
-  // Connect updater signals
   connect(m_updater, &QSimpleUpdater::checkingFinished, this, &Window::updateChangelog);
   connect(m_updater, &QSimpleUpdater::appcastDownloaded, this, &Window::displayAppcast);
-
-  // Connect button signals
   connect(m_ui->resetButton, &QPushButton::clicked, this, &Window::resetFields);
   connect(m_ui->closeButton, &QPushButton::clicked, this, &Window::close);
   connect(m_ui->checkButton, &QPushButton::clicked, this, &Window::checkForUpdates);
 
-  // Size and reset
   setMinimumSize(minimumSizeHint());
   resize(minimumSizeHint());
   resetFields();
 }
 
 /**
- * @brief Destroys the window and frees the UI.
+ * @brief Frees the form, which is not a QObject and so has no parent to do it.
  */
 Window::~Window()
 {
   delete m_ui;
 }
 
+//--------------------------------------------------------------------------------------------------
+// Controls
+//--------------------------------------------------------------------------------------------------
+
 /**
- * @brief Resets all UI fields to their default values.
+ * @brief Puts every control back to the library's defaults, with an installed version old
+ *        enough that there is always an update to find.
  */
 void Window::resetFields()
 {
-  m_ui->installedVersion->setText("0.1");
+  m_ui->installedVersion->setText(QStringLiteral("0.1"));
   m_ui->customAppcast->setChecked(false);
   m_ui->enableDownloader->setChecked(true);
   m_ui->showAllNotifcations->setChecked(false);
@@ -79,49 +68,48 @@ void Window::resetFields()
 }
 
 /**
- * @brief Reads the UI settings and triggers an update check.
+ * @brief Copies the controls into the updater and checks. This is all an application has to
+ *        write: a few setters, each with the URL, then checkForUpdates().
  */
 void Window::checkForUpdates()
 {
-  QString version        = m_ui->installedVersion->text();
-  bool customAppcast     = m_ui->customAppcast->isChecked();
-  bool downloaderEnabled = m_ui->enableDownloader->isChecked();
-  bool notifyOnFinish    = m_ui->showAllNotifcations->isChecked();
-  bool notifyOnUpdate    = m_ui->showUpdateNotifications->isChecked();
-  bool mandatoryUpdate   = m_ui->mandatoryUpdate->isChecked();
-
-  m_updater->setModuleVersion(DEFS_URL, version);
-  m_updater->setNotifyOnFinish(DEFS_URL, notifyOnFinish);
-  m_updater->setNotifyOnUpdate(DEFS_URL, notifyOnUpdate);
-  m_updater->setUseCustomAppcast(DEFS_URL, customAppcast);
-  m_updater->setDownloaderEnabled(DEFS_URL, downloaderEnabled);
-  m_updater->setMandatoryUpdate(DEFS_URL, mandatoryUpdate);
-
-  m_updater->checkForUpdates(DEFS_URL);
+  m_updater->setModuleVersion(kDefinitionsUrl, m_ui->installedVersion->text());
+  m_updater->setNotifyOnFinish(kDefinitionsUrl, m_ui->showAllNotifcations->isChecked());
+  m_updater->setNotifyOnUpdate(kDefinitionsUrl, m_ui->showUpdateNotifications->isChecked());
+  m_updater->setUseCustomAppcast(kDefinitionsUrl, m_ui->customAppcast->isChecked());
+  m_updater->setDownloaderEnabled(kDefinitionsUrl, m_ui->enableDownloader->isChecked());
+  m_updater->setMandatoryUpdate(kDefinitionsUrl, m_ui->mandatoryUpdate->isChecked());
+  m_updater->checkForUpdates(kDefinitionsUrl);
 }
 
+//--------------------------------------------------------------------------------------------------
+// Results
+//--------------------------------------------------------------------------------------------------
+
 /**
- * @brief Displays the changelog in the text browser when checking finishes.
+ * @brief Shows the changelog once a check is over.
  */
 void Window::updateChangelog(const QString& url)
 {
-  if (url == DEFS_URL)
+  if (url == kDefinitionsUrl)
     m_ui->changelogText->setText(m_updater->getChangelog(url));
 }
 
 /**
- * @brief Displays the raw appcast data when custom appcast mode is enabled.
+ * @brief Shows the definitions as they were downloaded, which is what an application gets
+ *        when it asked to read them itself.
  */
 void Window::displayAppcast(const QString& url, const QByteArray& reply)
 {
-  if (url == DEFS_URL) {
-    QString text = "This is the downloaded appcast: <p><pre>" + QString::fromUtf8(reply)
-                 + "</pre></p><p> If you need to store more information on the "
-                   "appcast (or use another format), just use the "
-                   "<b>QSimpleUpdater::setCustomAppcast()</b> function. "
-                   "It allows your application to interpret the appcast "
-                   "using your code and not QSU's code.</p>";
+  if (url != kDefinitionsUrl)
+    return;
 
-    m_ui->changelogText->setText(text);
-  }
+  const QString text =
+    QStringLiteral("This is the downloaded appcast: <p><pre>")
+    + QString::fromUtf8(reply).toHtmlEscaped()
+    + QStringLiteral("</pre></p><p>To keep more information in the appcast, or to use another "
+                     "format, call <b>QSimpleUpdater::setUseCustomAppcast()</b>. Your code then "
+                     "reads the appcast and the library leaves it alone.</p>");
+
+  m_ui->changelogText->setText(text);
 }

@@ -1,29 +1,11 @@
 /*
- * Copyright (c) 2014-2025 Alex Spataru <https://github.com/alex-spataru>
+ * Copyright (c) 2014-2026 Alex Spataru <alex_spataru@outlook.com>
  *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-License-Identifier: MIT
  */
 
-#ifndef WINDOW_H
-#define WINDOW_H
+#pragma once
 
-#include <QApplication>
 #include <QMainWindow>
 
 namespace Ui {
@@ -33,14 +15,15 @@ class Window;
 class QSimpleUpdater;
 
 /**
- * @brief Tutorial window demonstrating QSimpleUpdater usage.
+ * @brief The tutorial's window: one control per setting of the library and a button that
+ *        checks for updates with them.
  */
 class Window : public QMainWindow {
   Q_OBJECT
 
 public:
   explicit Window(QWidget* parent = nullptr);
-  ~Window();
+  ~Window() override;
 
 public slots:
   void resetFields();
@@ -52,5 +35,3 @@ private:
   Ui::Window* m_ui;
   QSimpleUpdater* m_updater;
 };
-
-#endif

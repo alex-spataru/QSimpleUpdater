@@ -1,137 +1,134 @@
 name: Build
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
 env:
-  QT_VERSION_LINUX: 6.11.1
-  QT_VERSION_MACOS: 6.11.1
-  # Qt 6.11+ changed the Windows repo layout and released aqtinstall (3.3.0)
-  # cannot parse it yet (miurahr/aqtinstall#959). Bump when a fix ships.
-  QT_VERSION_WINDOWS: 6.10.3
-  
+  QT_VERSION: 6.11.1
+
 jobs:
-  build-linux:
-    runs-on: ubuntu-latest
-    name: '🐧 GNU/Linux'
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (static, as a host project builds it)
+            runner: ubuntu-24.04
+            flags: -DQSIMPLE_UPDATER_BUILD_SHARED=OFF
+          - name: Linux (shared)
+            runner: ubuntu-24.04
+            flags: -DQSIMPLE_UPDATER_BUILD_SHARED=ON
+          - name: macOS
+            runner: macos-latest
+            flags: -DQSIMPLE_UPDATER_BUILD_SHARED=OFF
+          # Qt 6.11 changed the Windows repository layout and the released aqtinstall (3.3.0)
+          # cannot parse it yet (miurahr/aqtinstall#959). Drop the override when a fix ships.
+          - name: Windows (shared)
+            runner: windows-latest
+            qt: 6.10.3
+            flags: -DQSIMPLE_UPDATER_BUILD_SHARED=ON
+
     steps:
-    - name: '🧰 Checkout'
-      uses: actions/checkout@v5
-      
-    - name: '⚙️ Install Qt'
-      uses: jurplel/install-qt-action@v4
-      with:
-        version: ${{env.QT_VERSION_LINUX}}
-        cache: true
-        install-deps: 'true'
+      - name: Checkout
+        uses: actions/checkout@v5
 
-    - name: '⚙️ Install dependencies'
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y \
-        libcups2-dev \
-        libgl1-mesa-dev \
-        libxkbcommon-x11-0 \
-        libxcb-icccm4 \
-        libxcb-image0 \
-        libxcb-keysyms1 \
-        libxcb-render-util0 \
-        libxcb-xinerama0 \
-        libzstd-dev \
-        libxcb-image0-dev \
-        libxcb-util0-dev \
-        libxcb-cursor-dev \
-        libssl-dev \
-        libudev-dev \
-        rpm \
-        libfuse2 \
-        fakeroot
-        
-    - name: '⚙️ Install CMake'
-      uses: lukka/get-cmake@latest
-      with:
-        useLocalCache: true
-      
-    - name: '🚧 Configure with CMake'
-      run: |
-        mkdir build
-        cd build
-        cmake ../ -DCMAKE_BUILD_TYPE=Release
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-dev libssl-dev
 
-    - name: '🚧 Build library'
-      run: |
-        cd build
-        cmake --build . --config Release -j 16
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ matrix.qt || env.QT_VERSION }}
+          cache: true
 
-    - name: '🧪 Run tests'
-      run: ctest --test-dir build --output-on-failure -C Release
-      env:
-        QT_QPA_PLATFORM: offscreen
+      - name: Configure
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DQSIMPLE_UPDATER_BUILD_TESTS=ON
+          -DQSIMPLE_UPDATER_BUILD_TUTORIAL=ON
+          ${{ matrix.flags }}
 
-  build-mac-aarch64:
-    runs-on: macos-latest
-    name: '🍎 macOS (aarch64)'
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: |
+          pipx install clang-format==23.1.0
+          clang-format --dry-run --Werror \
+            include/*.h src/*.h src/*.cpp tests/*.h tests/*.cpp tutorial/src/*.h tutorial/src/*.cpp
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-24.04
     steps:
-    - name: '🧰 Checkout'
-      uses: actions/checkout@v5
+      - name: Checkout
+        uses: actions/checkout@v5
 
-    - name: '⚙️ Install Qt'
-      uses: jurplel/install-qt-action@v4
-      with:
-        version: ${{env.QT_VERSION_MACOS}}
-        arch: clang_64
-        cache: 'true'
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-dev libssl-dev
+          pipx install gcovr==8.3
 
-    - name: '⚙️ Install CMake'
-      uses: lukka/get-cmake@latest
-      with:
-        useLocalCache: true
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          cache: true
 
-    - name: '🚧 Configure with CMake'
-      run: |
-        mkdir build
-        cd build
-        cmake ../ -DCMAKE_BUILD_TYPE=Release
+      - name: Configure
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DQSIMPLE_UPDATER_BUILD_TESTS=ON
+          -DQSIMPLE_UPDATER_COVERAGE=ON
 
-    - name: '🚧 Build library'
-      run: |
-        cd build
-        cmake --build . --config Release -j 16
+      - name: Build
+        run: cmake --build build --parallel
 
-    - name: '🧪 Run tests'
-      run: ctest --test-dir build --output-on-failure -C Release
-      env:
-        QT_QPA_PLATFORM: offscreen
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen
 
-  build-windows:
-    runs-on: windows-latest
-    name: '🧊 Windows'
+      - name: Report the coverage of the library's sources
+        run: |
+          gcovr --root . --filter 'src/' --filter 'include/' \
+            --exclude-unreachable-branches --print-summary \
+            --html-details coverage.html --txt coverage.txt
+          cat coverage.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage*
+
+  licensing:
+    name: Licensing (REUSE)
+    runs-on: ubuntu-24.04
     steps:
-    - run: git config --global core.autocrlf input
-    - name: '🧰 Checkout'
-      uses: actions/checkout@v5
+      - name: Checkout
+        uses: actions/checkout@v5
 
-    - name: '⚙️ Install Qt'
-      uses: jurplel/install-qt-action@v4
-      with:
-        version: ${{env.QT_VERSION_WINDOWS}}
-        cache: 'true'
-        arch: win64_msvc2022_64
-      
-    - name: '⚙️ Install CMake'
-      uses: lukka/get-cmake@latest
-      with:
-        useLocalCache: true
-
-    - name: '🚧 Configure with CMake'
-      run: |
-        mkdir build
-        cd build
-        cmake ../ -DCMAKE_CXX_COMPILER=cl -DCMAKE_C_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
-
-    - name: '🚧 Build library'
-      run: |
-        cd build
-        cmake --build . --config Release -j 16
-
-    - name: '🧪 Run tests'
-      run: ctest --test-dir build --output-on-failure -C Release
-      env:
-        QT_QPA_PLATFORM: offscreen
+      - name: Check that every file states its copyright and license
+        run: |
+          pipx install reuse==6.2.0
+          reuse lint

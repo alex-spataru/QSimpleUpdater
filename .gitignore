@@ -14,72 +14,93 @@
 .AppleDesktop
 .apdisk
 
-# AI stuff
-.claude
+# Windows and Linux system files
+Thumbs.db
+Desktop.ini
+*~
+.directory
 
-# General caches
-.cache
+# AI stuff: ignore every .claude except the shared, committed config (the project
+# settings with their permission rules and hooks, the hook scripts they invoke, and
+# repo skills). settings.local.json stays personal and ignored.
+.claude/
+!/.claude/
+/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/
+!/.claude/skills/
 
-# Python caches
+# Python caches (hook scripts)
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
 
-# CMake
-CMakeUserPresets.json
-
-# Build outputs
+# Build outputs. Anchored to directories: an unanchored "*build-*" also matches
+# source files such as .github/workflows/tag-build-artifacts.yml.
 /build*/
 */build*/
+/.build/
+/out/
 cmake-build-*/
 
-# Generated license guards (regenerated per build)
-LicenseGuards.generated.h
-
-# Binary builds
-udp_function_generator
-udp_function_generator.exe
+# CMake
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+CMakeSettings.json
+compile_commands.json
+cmake_install.cmake
+install_manifest.txt
+_deps/
+Testing/
 
 # Qt artifacts
 *.autosave
 *.user
-*.pro.user
+*.user.*
 *.qmake.stash
 *.moc
 moc_*.cpp
 qrc_*.cpp
 ui_*.h
+*.qmlc
+*.jsc
 *.qmlls.ini
+.qtcreator/
+
+# Compiled objects and libraries
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
 
 # IDE configs
-# VS Code
 .vscode/
 *.code-workspace
-
-# Qt Creator
-*.pro.user.*
-*.creator.*
-*.creator
-
-# CLion
 .idea/
-.idea_modules/
-cmake-build-*/
-
-# Xcode
+.vs/
+.cache/
+.clangd/
+*.creator
+*.creator.*
+*.kdev*
 *.xcworkspace/
 *.xcuserstate
 *.xcuserdatad/
-*.xcodeproj/*
-!*.xcodeproj/project.pbxproj
-!*.xcodeproj/xcshareddata/
-*.mode1v3
-*.mode2v3
-*.perspectivev3
 
-# KDevelop
-*.kdev*
+# Coverage reports
+*.gcda
+*.gcno
+*.gcov
+coverage*.html
+coverage*.xml
 
-# Other
-*.layout
+# Archives
+*.zip
+*.tar.gz

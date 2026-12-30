@@ -27,3 +27,5 @@ The example project downloads the [updates.json](updates.json) file and analyzes
 ```
 
 Valid platform keys are: `windows`, `osx`, `linux`, `ios`, `android` (or any custom key set via `setPlatformKey()`).
+
+An entry may also carry `"sha256"`, the SHA-256 of the download. The file is then verified before it is opened; the main [README](../../README.md#staying-safe) says when it matters most.

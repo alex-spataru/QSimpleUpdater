@@ -1,0 +1,55 @@
+version = 1
+SPDX-PackageName = "QSimpleUpdater"
+SPDX-PackageSupplier = "Alex Spataru <alex_spataru@outlook.com>"
+SPDX-PackageDownloadLocation = "https://github.com/alex-spataru/QSimpleUpdater"
+
+# ------------------------------------------------------------------------------------------------
+# Every C++, CMake and hook file states its copyright and license in its own header. The files
+# below cannot carry one (binary, or a format where a comment is noise or not allowed), so they
+# are declared here. All of it is first-party work under the license of the library.
+# ------------------------------------------------------------------------------------------------
+
+# Project documentation and the agent rules.
+[[annotations]]
+path = [
+  "README.md",
+  "CLAUDE.md",
+  "LICENSE.md",
+  "CODE_OF_CONDUCT.md",
+  "tutorial/definitions/README.md",
+]
+SPDX-FileCopyrightText = "2014-2026 Alex Spataru <alex_spataru@outlook.com>"
+SPDX-License-Identifier = "MIT"
+
+# Repository, formatter, CI and harness configuration.
+[[annotations]]
+path = [
+  ".gitignore",
+  ".gitattributes",
+  ".clang-format",
+  ".github/**",
+  ".claude/settings.json",
+  "sanitize-commit.sh",
+  "QSimpleUpdaterConfig.cmake.in",
+]
+SPDX-FileCopyrightText = "2014-2026 Alex Spataru <alex_spataru@outlook.com>"
+SPDX-License-Identifier = "MIT"
+
+# Forms, resources, icons and screenshots.
+[[annotations]]
+path = [
+  "src/**.ui",
+  "tutorial/src/**.ui",
+  "etc/**",
+]
+SPDX-FileCopyrightText = "2014-2026 Alex Spataru <alex_spataru@outlook.com>"
+SPDX-License-Identifier = "MIT"
+
+# The tutorial's sample definitions and the file they point at.
+[[annotations]]
+path = [
+  "tutorial/definitions/updates.json",
+  "tutorial/download/**",
+]
+SPDX-FileCopyrightText = "2014-2026 Alex Spataru <alex_spataru@outlook.com>"
+SPDX-License-Identifier = "MIT"

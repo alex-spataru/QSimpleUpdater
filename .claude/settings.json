@@ -1,0 +1,73 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(clang-format *)",
+      "Bash(reuse lint*)",
+      "Bash(ctest *)"
+    ],
+    "deny": [
+      "Bash(cmake *)",
+      "Bash(ninja *)",
+      "Bash(make *)",
+      "Bash(jom *)",
+      "Bash(msbuild *)",
+      "Bash(xcodebuild *)",
+      "Bash(clang *)",
+      "Bash(clang++ *)",
+      "Bash(gcc *)",
+      "Bash(g++ *)",
+      "Bash(cl *)",
+      "Bash(git checkout *)",
+      "Bash(git switch *)",
+      "Bash(git restore *)",
+      "Bash(git reset *)",
+      "Bash(git stash *)",
+      "Bash(git clean *)",
+      "Bash(git branch *)",
+      "Bash(git worktree add *)",
+      "EnterWorktree"
+    ]
+  },
+  "worktree": {
+    "bgIsolation": "none"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-dirty-files.py\""
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-dirty-files.py\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/format-on-save.py\""
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-dirty-files.py\""
+          }
+        ]
+      }
+    ]
+  }
+}
