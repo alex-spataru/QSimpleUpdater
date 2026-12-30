@@ -11,13 +11,17 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrl>
+#include <utility>
 
 #include "LoopbackServers.h"
 
@@ -96,6 +100,32 @@ static bool writeFile(const QString& path, const QByteArray& data)
   return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
 }
 
+/**
+ * @brief Returns the download window that was created since a snapshot of the top-level
+ *        widgets was taken, which is the one of the updater a test has just made.
+ */
+static QWidget* downloadWindow(const QWidgetList& before)
+{
+  const QWidgetList now = QApplication::topLevelWidgets();
+  for (QWidget* widget : now)
+    if (!before.contains(widget) && widget->findChild<QPushButton*>(QStringLiteral("stopButton")))
+      return widget;
+
+  return nullptr;
+}
+
+/**
+ * @brief Returns a loopback port nobody listens on: one the system handed out and got back.
+ */
+static int closedPort()
+{
+  QTcpServer server;
+  if (!server.listen(QHostAddress::LocalHost))
+    return 1;
+
+  return server.serverPort();
+}
+
 //--------------------------------------------------------------------------------------------------
 // Suite
 //--------------------------------------------------------------------------------------------------
@@ -168,6 +198,20 @@ private slots:
   void fileShareServesDefinitionsAndDownload();
   void plainPathIsReadAsAFile();
   void trustedDefinitionsMayNameACleartextDownload();
+
+  void mandatoryUpdateSaysSoInEveryPrompt();
+  void unsupportedCheckCanBeRepeated();
+  void unmountedShareIsNotAnUpdate();
+  void downloadWithoutANameGetsOne();
+  void slowDownloadIsSavedWhole();
+  void stoppedDownloadLeavesNothingBehind();
+  void refusedLoginFailsTheDownload();
+  void missingInstallerIsReported();
+  void diskTroubleFailsTheDownload_data();
+  void diskTroubleFailsTheDownload();
+  void ftpServerMisbehaving_data();
+  void ftpServerMisbehaving();
+  void ftpNobodyListeningIsNotAnUpdate();
 
 private:
   [[nodiscard]] QString prepare(const QString& url);
@@ -1262,6 +1306,347 @@ void tst_Updater::trustedDefinitionsMayNameACleartextDownload()
   QCOMPARE(m_updater->getDownloadUrl(url), download);
   QTRY_COMPARE(saved.count(), 1);
   QCOMPARE(contentOf(QDir(folder).filePath(QStringLiteral("mirror.bin"))), kPayload);
+}
+
+//--------------------------------------------------------------------------------------------------
+// Corners
+//--------------------------------------------------------------------------------------------------
+
+/**
+ * @brief A mandatory update says so when it asks to download and again when it asks to
+ *        install. Both prompts are accepted here: backing out would close the application.
+ */
+void tst_Updater::mandatoryUpdateSaysSoInEveryPrompt()
+{
+  const QString url      = m_http.url(QStringLiteral("/must.json"));
+  const QString download = m_http.url(QStringLiteral("/files/must.bin"));
+
+  QJsonObject object = entry(QStringLiteral("2.0.0"), download);
+  object.insert(QStringLiteral("mandatory-update"), true);
+  const QString folder = downloadInto(url, appcast(object));
+  m_http.serve(QStringLiteral("/files/must.bin"), kPayload);
+  m_updater->setUseCustomInstallProcedures(url, false);
+  m_robot.answer(QMessageBox::Ok);
+
+  QSignalSpy saved(m_updater, &QSimpleUpdater::downloadFinished);
+  QVERIFY(check(url));
+  QTRY_COMPARE(saved.count(), 1);
+  QTRY_COMPARE(m_desktop.opened.size(), 1);
+
+  QCOMPARE(m_robot.texts().size(), 2);
+  QVERIFY(m_robot.texts().at(0).contains(QStringLiteral("mandatory update")));
+  QVERIFY(m_robot.texts().at(1).contains(QStringLiteral("mandatory update")));
+  QCOMPARE(contentOf(QDir(folder).filePath(QStringLiteral("must.bin"))), kPayload);
+}
+
+/**
+ * @brief A check the library cannot even start, because it does not speak the scheme, still
+ *        finishes, and asking again while it is pending reports once.
+ */
+void tst_Updater::unsupportedCheckCanBeRepeated()
+{
+  const QString url = QStringLiteral("gopher://example.com/updates.json");
+  Q_UNUSED(prepare(url));
+
+  m_updater->checkForUpdates(url);
+  QVERIFY(check(url));
+  QVERIFY(!m_updater->getUpdateAvailable(url));
+}
+
+/**
+ * @brief Definitions on a share that is not mounted end the check with no update. Windows
+ *        reads a share directly and would wait for a server that does not exist.
+ */
+void tst_Updater::unmountedShareIsNotAnUpdate()
+{
+#ifdef Q_OS_WIN
+  QSKIP("Windows resolves a share without looking at what is mounted");
+#else
+  const QString url = QStringLiteral("smb://qsu-no-such-server.invalid/updates/updates.json");
+  Q_UNUSED(prepare(url));
+
+  QVERIFY(check(url));
+  QVERIFY(!m_updater->getUpdateAvailable(url));
+#endif
+}
+
+/**
+ * @brief A download URL that ends in a folder names no file, so the library picks a name.
+ */
+void tst_Updater::downloadWithoutANameGetsOne()
+{
+  const QString url      = m_http.url(QStringLiteral("/nameless.json"));
+  const QString download = m_http.url(QStringLiteral("/files/latest/"));
+  const QString folder   = downloadInto(url, appcast(entry(QStringLiteral("2.0.0"), download)));
+  m_http.serve(QStringLiteral("/files/latest/"), kPayload);
+
+  QSignalSpy saved(m_updater, &QSimpleUpdater::downloadFinished);
+  QVERIFY(check(url));
+  QTRY_COMPARE(saved.count(), 1);
+
+  QCOMPARE(QDir(folder).entryList(QDir::Files), QStringList{QStringLiteral("QSU_Update.bin")});
+  QCOMPARE(contentOf(QDir(folder).filePath(QStringLiteral("QSU_Update.bin"))), kPayload);
+}
+
+/**
+ * @brief A download that pauses for longer than a second, long enough for the dialog to
+ *        estimate the time that remains, is written piece by piece and ends up whole. The
+ *        second piece is sent after a pause because Qt reports progress at intervals.
+ */
+void tst_Updater::slowDownloadIsSavedWhole()
+{
+  const QString url      = m_http.url(QStringLiteral("/slow.json"));
+  const QString download = m_http.url(QStringLiteral("/files/slow.bin"));
+  const QString folder   = downloadInto(url, appcast(entry(QStringLiteral("2.0.0"), download)));
+  const QString part     = QDir(folder).filePath(QStringLiteral("slow.bin.part"));
+
+  HttpResponse response;
+  response.body      = kPayload;
+  response.holdAfter = 4;
+  m_http.serve(QStringLiteral("/files/slow.bin"), response);
+
+  QSignalSpy saved(m_updater, &QSimpleUpdater::downloadFinished);
+  QVERIFY(check(url));
+  QTRY_COMPARE(m_http.hits(QStringLiteral("/files/slow.bin")), 1);
+  QTest::qWait(300);
+  m_http.trickle(4);
+  QTRY_COMPARE(contentOf(part), kPayload.left(8));
+  QVERIFY(saved.isEmpty());
+
+  QTest::qWait(1100);
+  m_http.release();
+  QTRY_COMPARE(saved.count(), 1);
+
+  QVERIFY(!QFile::exists(part));
+  QCOMPARE(contentOf(QDir(folder).filePath(QStringLiteral("slow.bin"))), kPayload);
+}
+
+/**
+ * @brief The Stop button asks before it stops a running download. Saying no keeps it going;
+ *        saying yes removes the partial file, closes the window and reports nothing.
+ */
+void tst_Updater::stoppedDownloadLeavesNothingBehind()
+{
+  const QWidgetList before = QApplication::topLevelWidgets();
+  const QString url        = m_http.url(QStringLiteral("/stop.json"));
+  const QString download   = m_http.url(QStringLiteral("/files/stop.bin"));
+  const QString folder     = downloadInto(url, appcast(entry(QStringLiteral("2.0.0"), download)));
+  const QString part       = QDir(folder).filePath(QStringLiteral("stop.bin.part"));
+
+  HttpResponse response;
+  response.body      = kPayload;
+  response.holdAfter = 4;
+  m_http.serve(QStringLiteral("/files/stop.bin"), response);
+
+  QSignalSpy saved(m_updater, &QSimpleUpdater::downloadFinished);
+  QSignalSpy failed(m_updater, &QSimpleUpdater::downloadFailed);
+  QVERIFY(check(url));
+  QTRY_COMPARE(m_http.hits(QStringLiteral("/files/stop.bin")), 1);
+  QTest::qWait(300);
+  m_http.trickle(4);
+  QTRY_VERIFY(QFile::exists(part));
+
+  QWidget* window = downloadWindow(before);
+  QVERIFY(window);
+  auto* stop = window->findChild<QPushButton*>(QStringLiteral("stopButton"));
+  QVERIFY(stop);
+
+  m_robot.answer(QMessageBox::No);
+  stop->click();
+  QVERIFY(QFile::exists(part));
+  QVERIFY(window->isVisible());
+
+  m_robot.answer(QMessageBox::Yes);
+  stop->click();
+  QVERIFY(!QFile::exists(part));
+  QVERIFY(!window->isVisible());
+
+  m_http.release();
+  QTest::qWait(200);
+  QVERIFY(saved.isEmpty());
+  QVERIFY(failed.isEmpty());
+  QVERIFY(QDir(folder).entryList(QDir::Files).isEmpty());
+}
+
+/**
+ * @brief A user who cancels the login dialog gets a failed download, not a dialog that waits
+ *        forever.
+ */
+void tst_Updater::refusedLoginFailsTheDownload()
+{
+  const QString url      = m_http.url(QStringLiteral("/nologin.json"));
+  const QString download = m_http.url(QStringLiteral("/files/nologin.bin"));
+  const QString folder   = downloadInto(url, appcast(entry(QStringLiteral("2.0.0"), download)));
+
+  HttpResponse response;
+  response.body          = kPayload;
+  response.authorization = "joe:hunter2";
+  m_http.serve(QStringLiteral("/files/nologin.bin"), response);
+  m_robot.refuseLogin();
+
+  QSignalSpy saved(m_updater, &QSimpleUpdater::downloadFinished);
+  QSignalSpy failed(m_updater, &QSimpleUpdater::downloadFailed);
+  QVERIFY(check(url));
+  QTRY_COMPARE(failed.count(), 1);
+
+  QCOMPARE(m_robot.logins(), 1);
+  QVERIFY(saved.isEmpty());
+  QVERIFY(QDir(folder).entryList(QDir::Files).isEmpty());
+}
+
+/**
+ * @brief The Open button of a download the user kept for later says so when the file has
+ *        gone in the meantime, and hands nothing to the desktop.
+ */
+void tst_Updater::missingInstallerIsReported()
+{
+  const QWidgetList before = QApplication::topLevelWidgets();
+  const QString url        = m_http.url(QStringLiteral("/vanished.json"));
+  const QString download   = m_http.url(QStringLiteral("/files/vanished.bin"));
+  const QString folder     = downloadInto(url, appcast(entry(QStringLiteral("2.0.0"), download)));
+  const QString file       = QDir(folder).filePath(QStringLiteral("vanished.bin"));
+  m_http.serve(QStringLiteral("/files/vanished.bin"), kPayload);
+  m_updater->setUseCustomInstallProcedures(url, false);
+  m_robot.answer(QMessageBox::Cancel);
+
+  QSignalSpy saved(m_updater, &QSimpleUpdater::downloadFinished);
+  QVERIFY(check(url));
+  QTRY_COMPARE(saved.count(), 1);
+  QTRY_COMPARE(m_robot.pending(), 0);
+  QVERIFY(QFile::remove(file));
+
+  QWidget* window = downloadWindow(before);
+  QVERIFY(window);
+  auto* open = window->findChild<QPushButton*>(QStringLiteral("openButton"));
+  QVERIFY(open);
+  QVERIFY(open->isEnabled());
+
+  m_robot.answer(QMessageBox::Ok);
+  m_robot.answer(QMessageBox::Close);
+  open->click();
+
+  QCOMPARE(m_robot.texts().size(), 4);
+  QVERIFY(m_robot.texts().at(3).contains(QStringLiteral("Cannot find downloaded update")));
+  QVERIFY(m_desktop.opened.isEmpty());
+}
+
+/**
+ * @brief Ways the download folder can be in the way, and the reason the library gives.
+ */
+void tst_Updater::diskTroubleFailsTheDownload_data()
+{
+  QTest::addColumn<QString>("reason");
+
+  QTest::newRow("folder") << "Cannot create the folder";
+  QTest::newRow("part") << "Cannot write the update";
+  QTest::newRow("target") << "Cannot replace the existing file";
+}
+
+/**
+ * @brief A download folder that cannot be made, a partial file that cannot be written and a
+ *        final name that is taken by a folder each fail the download with a reason, and none
+ *        of them leaves a file behind.
+ */
+void tst_Updater::diskTroubleFailsTheDownload()
+{
+  QFETCH(QString, reason);
+
+  const QString tag      = QString::fromLatin1(QTest::currentDataTag());
+  const QString url      = m_http.url(QStringLiteral("/disk-%1.json").arg(tag));
+  const QString download = m_http.url(QStringLiteral("/files/disk.bin"));
+  const QString folder   = downloadInto(url, appcast(entry(QStringLiteral("2.0.0"), download)));
+  m_http.serve(QStringLiteral("/files/disk.bin"), kPayload);
+
+  QVERIFY(QDir().mkpath(folder));
+  if (tag == QLatin1String("folder")) {
+    QVERIFY(writeFile(QDir(folder).filePath(QStringLiteral("blocker")), kPayload));
+    m_updater->setDownloadDir(url, QDir(folder).filePath(QStringLiteral("blocker/inside")));
+  }
+
+  if (tag == QLatin1String("part"))
+    QVERIFY(QDir(folder).mkpath(QStringLiteral("disk.bin.part")));
+
+  if (tag == QLatin1String("target"))
+    QVERIFY(QDir(folder).mkpath(QStringLiteral("disk.bin/inside")));
+
+  QSignalSpy saved(m_updater, &QSimpleUpdater::downloadFinished);
+  QSignalSpy failed(m_updater, &QSimpleUpdater::downloadFailed);
+  QVERIFY(check(url));
+  QTRY_COMPARE(failed.count(), 1);
+
+  QVERIFY2(failed.at(0).at(1).toString().contains(reason),
+           qPrintable(failed.at(0).at(1).toString()));
+  QVERIFY(saved.isEmpty());
+  QVERIFY(!QFile::exists(QDir(folder).filePath(QStringLiteral("disk.bin.part")))
+          || tag == QLatin1String("part"));
+}
+
+/**
+ * @brief Servers that do not follow the script: what they say, and whether the definitions
+ *        still arrive. An answer is written "VERB=reply".
+ */
+void tst_Updater::ftpServerMisbehaving_data()
+{
+  QTest::addColumn<QByteArray>("greeting");
+  QTest::addColumn<QStringList>("answers");
+  QTest::addColumn<bool>("update");
+
+  const QByteArray ready    = "220 Ready\r\n";
+  const QString deadPassive = QStringLiteral("EPSV=229 Entering Extended Passive Mode (|||%1|)");
+
+  QTest::newRow("please wait") << QByteArray("120 In a minute\r\n") + ready << QStringList()
+                               << true;
+  QTest::newRow("chatty greeting")
+    << QByteArray("220-Welcome\r\n").repeated(200) + ready << QStringList() << true;
+  QTest::newRow("too busy") << QByteArray("421 Too many users\r\n") << QStringList() << false;
+  QTest::newRow("endless line") << QByteArray(8192, 'x') << QStringList() << false;
+  QTest::newRow("no passive mode")
+    << ready << QStringList{QStringLiteral("EPSV=500 No"), QStringLiteral("PASV=500 No")} << false;
+  QTest::newRow("no data port") << ready << QStringList{QStringLiteral("EPSV=229 Entering (soon)")}
+                                << false;
+  QTest::newRow("dead data port") << ready << QStringList{deadPassive.arg(closedPort())} << false;
+  QTest::newRow("cut off") << ready << QStringList{QStringLiteral("SIZE=213 999999")} << false;
+}
+
+/**
+ * @brief A server that is slow or chatty still serves the definitions; one that refuses,
+ *        rambles, offers no data connection or sends less than it announced ends the check
+ *        with no update, and never leaves it hanging.
+ */
+void tst_Updater::ftpServerMisbehaving()
+{
+  QFETCH(QByteArray, greeting);
+  QFETCH(QStringList, answers);
+  QFETCH(bool, update);
+
+  FtpServer ftp;
+  QVERIFY(ftp.listening());
+  ftp.setGreeting(greeting);
+  for (const QString& answer : std::as_const(answers))
+    ftp.answer(answer.section(QLatin1Char('='), 0, 0).toLatin1(),
+               answer.section(QLatin1Char('='), 1).toLatin1());
+
+  const QString path =
+    QStringLiteral("/odd-%1.json")
+      .arg(QString::fromLatin1(QTest::currentDataTag()).remove(QLatin1Char(' ')));
+  const QString url = ftp.url(path);
+  Q_UNUSED(prepare(url));
+  ftp.serve(path, appcast(entry(QStringLiteral("2.0.0"))));
+
+  QVERIFY(check(url));
+  QCOMPARE(m_updater->getUpdateAvailable(url), update);
+}
+
+/**
+ * @brief An FTP address nobody listens on ends the check with no update.
+ */
+void tst_Updater::ftpNobodyListeningIsNotAnUpdate()
+{
+  const QString url = QStringLiteral("ftp://127.0.0.1:%1/updates.json").arg(closedPort());
+  Q_UNUSED(prepare(url));
+
+  QVERIFY(check(url));
+  QVERIFY(!m_updater->getUpdateAvailable(url));
 }
 
 /**

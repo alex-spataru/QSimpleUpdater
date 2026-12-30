@@ -21,10 +21,14 @@ class QDialog;
 class QTcpSocket;
 
 /**
- * @brief What the HTTP server answers for one path.
+ * @brief What the HTTP server answers for one path. A holdAfter that is not negative makes the
+ *        server stop after that many bytes of the body and keep the connection open, until
+ *        HttpServer::trickle() sends some more and HttpServer::release() the rest: a download
+ *        that is caught in mid-flight.
  */
 struct HttpResponse {
-  int status = 200;
+  int status          = 200;
+  qsizetype holdAfter = -1;
   QByteArray body;
   QByteArray authorization;
   QList<QPair<QByteArray, QByteArray>> headers;
@@ -60,6 +64,8 @@ public:
   [[nodiscard]] QString url(const QString& path) const;
   [[nodiscard]] QByteArray header(const QString& path, const QByteArray& name) const;
 
+  void release();
+  void trickle(qsizetype count);
   void serve(const QString& path, const QByteArray& body);
   void serve(const QString& path, const HttpResponse& response);
 
@@ -72,13 +78,15 @@ private:
   QTcpServer m_server;
   QList<HttpRequest> m_requests;
   QHash<QString, HttpResponse> m_routes;
+  QHash<QTcpSocket*, QByteArray> m_held;
   QHash<QTcpSocket*, QByteArray> m_buffers;
 };
 
 /**
  * @brief An FTP server on the loopback interface that knows just enough of the protocol to
  *        serve files in passive mode. Its switches reproduce the servers a client has to cope
- *        with: no EPSV, no SIZE, a login, a passive reply that names another machine.
+ *        with: no EPSV, no SIZE, a login, a passive reply that names another machine. For a
+ *        server that misbehaves, a test replaces the greeting or the answer to any command.
  */
 class FtpServer : public QObject {
 public:
@@ -89,8 +97,10 @@ public:
   [[nodiscard]] QString url(const QString& path) const;
 
   void setSizeSupported(bool supported);
+  void setGreeting(const QByteArray& greeting);
   void setExtendedPassiveSupported(bool supported);
   void serve(const QString& path, const QByteArray& content);
+  void answer(const QByteArray& verb, const QByteArray& text);
   void requireLogin(const QByteArray& user, const QByteArray& password);
 
 private:
@@ -104,6 +114,7 @@ private:
   bool m_size;
   bool m_extendedPassive;
   QByteArray m_user;
+  QByteArray m_greeting;
   QByteArray m_password;
   QByteArray m_pendingPath;
   QStringList m_commands;
@@ -112,12 +123,14 @@ private:
   QTcpSocket* m_data;
   QTcpSocket* m_control;
   QHash<QByteArray, QByteArray> m_files;
+  QHash<QByteArray, QByteArray> m_answers;
 };
 
 /**
  * @brief Answers the dialogs the library opens, which would otherwise wait for a person. A test
  *        queues the buttons to press, in order; a dialog nobody queued an answer for is
- *        dismissed and counted, and the test fails on that count.
+ *        dismissed and counted, and the test fails on that count. A login dialog is filled in,
+ *        or cancelled the way a user without an account would.
  */
 class DialogRobot : public QObject {
 public:
@@ -129,6 +142,7 @@ public:
   [[nodiscard]] QStringList texts() const;
 
   void reset();
+  void refuseLogin();
   void answer(QMessageBox::StandardButton button);
   void logIn(const QString& user, const QString& password);
 
@@ -140,6 +154,7 @@ private:
 private:
   int m_logins;
   int m_unexpected;
+  bool m_refuseLogin;
   QTimer m_timer;
   QString m_user;
   QString m_password;

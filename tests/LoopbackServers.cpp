@@ -107,6 +107,32 @@ void HttpServer::serve(const QString& path, const HttpResponse& response)
 }
 
 /**
+ * @brief Sends a few more bytes of every response that is held back, and keeps holding it. A
+ *        client that reports progress at intervals only notices bytes that arrive later.
+ */
+void HttpServer::trickle(const qsizetype count)
+{
+  for (auto it = m_held.begin(); it != m_held.end(); ++it) {
+    it.key()->write(it.value().left(count));
+    it.value() = it.value().mid(count);
+  }
+}
+
+/**
+ * @brief Sends the rest of every response that was held back, and ends those connections.
+ */
+void HttpServer::release()
+{
+  const QHash<QTcpSocket*, QByteArray> held = m_held;
+  m_held.clear();
+
+  for (auto it = held.constBegin(); it != held.constEnd(); ++it) {
+    it.key()->write(it.value());
+    it.key()->disconnectFromHost();
+  }
+}
+
+/**
  * @brief Takes every waiting connection and reads its request as it arrives.
  */
 void HttpServer::onConnection()
@@ -115,6 +141,7 @@ void HttpServer::onConnection()
     QTcpSocket* socket = m_server.nextPendingConnection();
     connect(socket, &QTcpSocket::readyRead, this, [this, socket] { onReadyRead(socket); });
     connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+      m_held.remove(socket);
       m_buffers.remove(socket);
       socket->deleteLater();
     });
@@ -175,6 +202,12 @@ void HttpServer::respond(QTcpSocket* socket, const HttpRequest& request)
   for (const auto& header : std::as_const(response.headers))
     out += header.first + ": " + header.second + "\r\n";
 
+  if (response.holdAfter >= 0) {
+    socket->write(out + "\r\n" + response.body.left(response.holdAfter));
+    m_held.insert(socket, response.body.mid(response.holdAfter));
+    return;
+  }
+
   socket->write(out + "\r\n" + response.body);
   socket->disconnectFromHost();
 }
@@ -187,7 +220,12 @@ void HttpServer::respond(QTcpSocket* socket, const HttpRequest& request)
  * @brief Starts listening for control and for data connections on free loopback ports.
  */
 FtpServer::FtpServer(QObject* parent)
-  : QObject(parent), m_size(true), m_extendedPassive(true), m_data(nullptr), m_control(nullptr)
+  : QObject(parent)
+  , m_size(true)
+  , m_extendedPassive(true)
+  , m_greeting("220-Loopback FTP\r\n220 Ready\r\n")
+  , m_data(nullptr)
+  , m_control(nullptr)
 {
   connect(&m_dataServer, &QTcpServer::newConnection, this, &FtpServer::onDataConnection);
   connect(&m_controlServer, &QTcpServer::newConnection, this, &FtpServer::onControlConnection);
@@ -237,6 +275,23 @@ void FtpServer::setExtendedPassiveSupported(const bool supported)
 }
 
 /**
+ * @brief Replaces what the server says to a client that connects. The bytes are sent as they
+ *        are, line ends included, so a test can send a greeting that never ends.
+ */
+void FtpServer::setGreeting(const QByteArray& greeting)
+{
+  m_greeting = greeting;
+}
+
+/**
+ * @brief Replaces the answer to one command, whatever its argument.
+ */
+void FtpServer::answer(const QByteArray& verb, const QByteArray& text)
+{
+  m_answers.insert(verb, text);
+}
+
+/**
  * @brief Serves a file under a path.
  */
 void FtpServer::serve(const QString& path, const QByteArray& content)
@@ -254,7 +309,8 @@ void FtpServer::requireLogin(const QByteArray& user, const QByteArray& password)
 }
 
 /**
- * @brief Greets a client with a multi-line reply and reads its commands line by line.
+ * @brief Greets a client, with a multi-line reply unless a test chose another greeting, and
+ *        reads its commands line by line.
  */
 void FtpServer::onControlConnection()
 {
@@ -269,7 +325,7 @@ void FtpServer::onControlConnection()
       onCommand(control->readLine().trimmed());
   });
 
-  reply("220-Loopback FTP\r\n220 Ready");
+  m_control->write(m_greeting);
 }
 
 /**
@@ -303,7 +359,9 @@ void FtpServer::onCommand(const QByteArray& line)
   const QByteArray argument = space < 0 ? QByteArray() : line.mid(space + 1);
   const int port            = m_dataServer.serverPort();
 
-  if (verb == "USER")
+  if (m_answers.contains(verb))
+    reply(m_answers.value(verb));
+  else if (verb == "USER")
     reply(m_user.isEmpty() ? "230 Welcome" : "331 Password required");
   else if (verb == "PASS")
     reply(argument == m_password ? "230 Welcome" : "530 Login incorrect");
@@ -352,7 +410,8 @@ void FtpServer::sendFile()
  * @brief Starts looking for open dialogs, which it keeps doing inside the event loop a modal
  *        dialog runs.
  */
-DialogRobot::DialogRobot(QObject* parent) : QObject(parent), m_logins(0), m_unexpected(0)
+DialogRobot::DialogRobot(QObject* parent)
+  : QObject(parent), m_logins(0), m_unexpected(0), m_refuseLogin(false)
 {
   connect(&m_timer, &QTimer::timeout, this, &DialogRobot::tick);
   m_timer.start(kRobotIntervalMs);
@@ -395,12 +454,21 @@ QStringList DialogRobot::texts() const
  */
 void DialogRobot::reset()
 {
-  m_logins     = 0;
-  m_unexpected = 0;
+  m_logins      = 0;
+  m_unexpected  = 0;
+  m_refuseLogin = false;
   m_user.clear();
   m_password.clear();
   m_texts.clear();
   m_answers.clear();
+}
+
+/**
+ * @brief Makes the robot cancel the next login dialog, which is then expected.
+ */
+void DialogRobot::refuseLogin()
+{
+  m_refuseLogin = true;
 }
 
 /**
@@ -460,10 +528,17 @@ void DialogRobot::handleBox(QMessageBox* box)
 }
 
 /**
- * @brief Types the credentials into a login dialog, or cancels one nobody expected.
+ * @brief Types the credentials into a login dialog, cancels it when the test asked for that,
+ *        or cancels and counts one nobody expected.
  */
 void DialogRobot::handleLogin(QDialog* dialog)
 {
+  if (m_refuseLogin) {
+    ++m_logins;
+    dialog->reject();
+    return;
+  }
+
   auto* user     = dialog->findChild<QLineEdit*>(QStringLiteral("userLE"));
   auto* password = dialog->findChild<QLineEdit*>(QStringLiteral("passwordLE"));
   if (!user || !password || m_user.isEmpty()) {

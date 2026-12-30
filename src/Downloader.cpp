@@ -376,15 +376,15 @@ bool Downloader::saveFile()
 {
   QSU_ASSERT(m_reply != nullptr, return false);
 
-  const QByteArray data = m_reply->readAll();
-  if (data.isEmpty())
+  const QByteArray chunk = m_reply->readAll();
+  if (chunk.isEmpty())
     return true;
 
   QFile file(partialPath());
   if (!file.open(QIODevice::WriteOnly | QIODevice::Append))
     return false;
 
-  return file.write(data) == data.size() && file.flush();
+  return file.write(chunk) == chunk.size() && file.flush();
 }
 
 /**
